@@ -21,6 +21,7 @@ import {
 } from '../services/token.service';
 import { logAudit, logSecurity } from '../services/audit.service';
 import { emitBusinessEvent, NotificationEvents } from '../helper/eventBus';
+import { RESERVED_SLUGS } from '../constants/slugs';
 
 const slugify = (value: string) =>
   value
@@ -69,10 +70,10 @@ export const register = async (req: Request, res: Response, next: NextFunction):
     });
 
     // Generate slug and merchantId
-    const baseSlug = slugify(companyName || email);
-    let slug = baseSlug || `merchant-${Date.now()}`;
+    const baseSlug = slugify(companyName || email) || `merchant-${Date.now()}`;
+    let slug = baseSlug;
     let suffix = 1;
-    while (await Merchant.exists({ slug })) {
+    while (RESERVED_SLUGS.includes(slug) || (await Merchant.exists({ slug }))) {
       slug = `${baseSlug}-${suffix++}`;
     }
 

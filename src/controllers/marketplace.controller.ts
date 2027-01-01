@@ -12,6 +12,7 @@ import { PublishedLayoutVersion, ScreenRecord } from '../models/PublishedScreen'
 import SpotRateSettings from '../models/SpotRateSettings';
 import SpotRate from '../models/SpotRate';
 import { emitBusinessEvent, NotificationEvents } from '../helper/eventBus';
+import { RESERVED_SLUGS } from '../constants/slugs';
 
 const SCREEN_BASE_URL = process.env.SCREEN_BASE_URL || 'https://screen.aurify.ae';
 
@@ -122,10 +123,10 @@ export const registerMerchant = async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const baseSlug = slugify(req.body.slug || companyName);
-    let slug = baseSlug || `merchant-${Date.now()}`;
+    const baseSlug = slugify(String(req.body.slug || companyName)) || `merchant-${Date.now()}`;
+    let slug = baseSlug;
     let suffix = 1;
-    while (await Merchant.exists({ slug })) {
+    while (RESERVED_SLUGS.includes(slug) || (await Merchant.exists({ slug }))) {
       slug = `${baseSlug}-${suffix++}`;
     }
 
@@ -233,24 +234,6 @@ export const checkMerchantSlug = async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const RESERVED_SLUGS = [
-      'admin',
-      'api',
-      'assets',
-      'static',
-      'login',
-      'logout',
-      'register',
-      'screen',
-      'builder',
-      'dashboard',
-      'preview',
-      'settings',
-      'support',
-      'help',
-      'favicon.ico',
-      'robots.txt',
-    ];
     if (RESERVED_SLUGS.includes(slug)) {
       res.status(200).json({
         success: true,
@@ -297,24 +280,6 @@ export const updateProfile = async (req: AuthRequest, res: Response) => {
         return;
       }
 
-      const RESERVED_SLUGS = [
-        'admin',
-        'api',
-        'assets',
-        'static',
-        'login',
-        'logout',
-        'register',
-        'screen',
-        'builder',
-        'dashboard',
-        'preview',
-        'settings',
-        'support',
-        'help',
-        'favicon.ico',
-        'robots.txt',
-      ];
       if (RESERVED_SLUGS.includes(newSlug)) {
         res.status(400).json({
           success: false,
@@ -447,7 +412,12 @@ export const installTheme = async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, message: 'Register merchant first' });
       return;
     }
-    const theme = await MarketplaceTheme.findById(req.params.themeId).lean();
+    const themeId = String(req.params.themeId);
+    if (!mongoose.isValidObjectId(themeId)) {
+      res.status(404).json({ success: false, message: 'Theme not found' });
+      return;
+    }
+    const theme = await MarketplaceTheme.findById(themeId).lean();
     if (!theme) {
       res.status(404).json({ success: false, message: 'Theme not found' });
       return;
@@ -534,24 +504,6 @@ export const checkScreenSlug = async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const RESERVED_SLUGS = [
-      'admin',
-      'api',
-      'assets',
-      'static',
-      'login',
-      'logout',
-      'register',
-      'screen',
-      'builder',
-      'dashboard',
-      'preview',
-      'settings',
-      'support',
-      'help',
-      'favicon.ico',
-      'robots.txt',
-    ];
     if (RESERVED_SLUGS.includes(slug)) {
       res.status(200).json({
         success: true,
@@ -588,8 +540,35 @@ export const saveLayout = async (req: AuthRequest, res: Response) => {
   try {
     const merchant = await ensureUserMerchant(req);
 
-    // Check screen limits if this is a new layout
-    if (!req.body.layoutId) {
+    // Reject non-string ids/slugs: an object here would be treated as a query operator
+    // (e.g. { "$ne": null }) and would crash slugify with a 500.
+    const bodyLayoutId = req.body.layoutId;
+    if (bodyLayoutId !== undefined && bodyLayoutId !== null && typeof bodyLayoutId !== 'string') {
+      res.status(400).json({ success: false, message: 'layoutId must be a string' });
+      return;
+    }
+    if (
+      req.body.screenSlug !== undefined &&
+      req.body.screenSlug !== null &&
+      typeof req.body.screenSlug !== 'string'
+    ) {
+      res.status(400).json({ success: false, message: 'screenSlug must be a string' });
+      return;
+    }
+
+    // A published screen stays published when edited: the live TV keeps showing the
+    // last published snapshot, and the edits are flagged until the next Go Live.
+    const existing = bodyLayoutId
+      ? await ScreenLayout.findOne(
+          { layoutId: bodyLayoutId, merchantId: merchant.merchantId },
+          { status: 1 }
+        ).lean()
+      : null;
+    const wasPublished = existing?.status === 'published';
+
+    // Check screen limits if this creates a new layout (no layoutId, or a layoutId this
+    // merchant does not have yet).
+    if (!existing) {
       const currentScreensCount = await ScreenLayout.countDocuments({
         merchantId: merchant.merchantId,
       });
@@ -602,28 +581,10 @@ export const saveLayout = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    const layoutId = req.body.layoutId || `layout_${new mongoose.Types.ObjectId().toString()}`;
+    const layoutId = bodyLayoutId || `layout_${new mongoose.Types.ObjectId().toString()}`;
     const screenSlug = slugify(req.body.screenSlug || 'main') || 'main';
 
     // ── Slug uniqueness check ──
-    const RESERVED_SLUGS = [
-      'admin',
-      'api',
-      'assets',
-      'static',
-      'login',
-      'logout',
-      'register',
-      'screen',
-      'builder',
-      'dashboard',
-      'preview',
-      'settings',
-      'support',
-      'help',
-      'favicon.ico',
-      'robots.txt',
-    ];
     if (RESERVED_SLUGS.includes(screenSlug)) {
       res.status(400).json({
         success: false,
@@ -644,14 +605,6 @@ export const saveLayout = async (req: AuthRequest, res: Response) => {
       });
       return;
     }
-
-    // A published screen stays published when edited: the live TV keeps showing the
-    // last published snapshot, and the edits are flagged until the next Go Live.
-    const existing = await ScreenLayout.findOne(
-      { layoutId, merchantId: merchant.merchantId },
-      { status: 1 }
-    ).lean();
-    const wasPublished = existing?.status === 'published';
 
     const layout = await ScreenLayout.findOneAndUpdate(
       { layoutId, merchantId: merchant.merchantId },
@@ -827,6 +780,155 @@ export const publishLayout = async (req: AuthRequest, res: Response) => {
   }
 };
 
+const MAX_LISTED_VERSIONS = 20;
+
+/** Snapshot fields copied back into the working layout on restore. */
+const RESTORABLE_FIELDS = [
+  'name',
+  'screenSlug',
+  'themeId',
+  'header',
+  'body',
+  'sidebar',
+  'footer',
+  'widgets',
+  'styles',
+] as const;
+
+export const listLayoutVersions = async (req: AuthRequest, res: Response) => {
+  try {
+    const merchant = await getUserMerchant(req);
+    const layoutId = String(req.params.layoutId);
+    const layout = merchant
+      ? await ScreenLayout.exists({ layoutId, merchantId: merchant.merchantId })
+      : null;
+    if (!merchant || !layout) {
+      res.status(404).json({ success: false, message: 'Layout not found' });
+      return;
+    }
+
+    const versions = await PublishedLayoutVersion.find(
+      { merchantId: merchant.merchantId, layoutId },
+      { version: 1, createdAt: 1, snapshot: 1 }
+    )
+      .sort({ version: -1 })
+      .limit(MAX_LISTED_VERSIONS)
+      .lean<{ version: number; createdAt?: Date; snapshot?: Record<string, any> }[]>();
+
+    const data = versions.map((v) => {
+      const snapshot = v.snapshot || {};
+      return {
+        version: v.version,
+        createdAt: v.createdAt ? new Date(v.createdAt).toISOString() : '',
+        name: typeof snapshot.name === 'string' ? snapshot.name : '',
+        screenSlug: typeof snapshot.screenSlug === 'string' ? snapshot.screenSlug : '',
+        theme: typeof snapshot.header?.layout === 'string' ? snapshot.header.layout : '',
+      };
+    });
+
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('listLayoutVersions:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch layout versions' });
+  }
+};
+
+export const restoreLayoutVersion = async (req: AuthRequest, res: Response) => {
+  try {
+    const merchant = await getUserMerchant(req);
+    const layoutId = String(req.params.layoutId);
+    const layout = merchant
+      ? await ScreenLayout.findOne(
+          { layoutId, merchantId: merchant.merchantId },
+          { status: 1, screenSlug: 1 }
+        ).lean()
+      : null;
+    if (!merchant || !layout) {
+      res.status(404).json({ success: false, message: 'Layout not found' });
+      return;
+    }
+
+    const versionParam = String(req.params.version);
+    const version = /^\d+$/.test(versionParam) ? Number(versionParam) : NaN;
+    const published = Number.isSafeInteger(version)
+      ? await PublishedLayoutVersion.findOne({
+          merchantId: merchant.merchantId,
+          layoutId,
+          version,
+        }).lean()
+      : null;
+    if (!published?.snapshot) {
+      res.status(404).json({ success: false, message: 'Version not found' });
+      return;
+    }
+
+    const snapshot = published.snapshot as Record<string, any>;
+    const patch: Record<string, unknown> = {};
+    for (const field of RESTORABLE_FIELDS) {
+      if (snapshot[field] !== undefined) patch[field] = snapshot[field];
+    }
+
+    if (patch.screenSlug !== undefined) {
+      const screenSlug = slugify(String(patch.screenSlug)) || 'main';
+      if (RESERVED_SLUGS.includes(screenSlug)) {
+        res.status(400).json({
+          success: false,
+          message: 'This version uses a reserved slug and cannot be restored.',
+        });
+        return;
+      }
+      const taken = await ScreenLayout.exists({
+        merchantId: merchant.merchantId,
+        screenSlug,
+        layoutId: { $ne: layoutId },
+      });
+      if (taken) {
+        res.status(409).json({
+          success: false,
+          message: `The URL "${screenSlug}" is now used by another screen. Change that screen's URL first.`,
+        });
+        return;
+      }
+      patch.screenSlug = screenSlug;
+    }
+
+    // Restoring only changes the working copy; the live TV keeps the published snapshot.
+    // Restoring the latest version (the one on air) discards pending edits, so the working
+    // copy matches the live screen again and nothing is left to publish.
+    if (layout.status === 'published') {
+      const latest = await PublishedLayoutVersion.findOne(
+        { merchantId: merchant.merchantId, layoutId },
+        { version: 1 }
+      )
+        .sort({ version: -1 })
+        .lean();
+      patch.hasUnpublishedChanges = latest?.version !== published.version;
+    }
+
+    const updated = await ScreenLayout.findOneAndUpdate(
+      { layoutId, merchantId: merchant.merchantId },
+      { $set: patch },
+      { new: true, runValidators: true }
+    );
+    if (!updated) {
+      res.status(404).json({ success: false, message: 'Layout not found' });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error('restoreLayoutVersion:', err);
+    if (err?.code === 11000) {
+      res.status(409).json({
+        success: false,
+        message: 'This URL was just taken. Please choose another slug.',
+      });
+      return;
+    }
+    res.status(500).json({ success: false, message: 'Failed to restore layout version' });
+  }
+};
+
 export const listMerchantCommodities = async (req: AuthRequest, res: Response) => {
   try {
     const merchant = await getUserMerchant(req);
@@ -895,6 +997,10 @@ export const upsertMerchantCommodity = async (req: AuthRequest, res: Response) =
     res.status(200).json({ success: true, data: savedCommodity });
   } catch (err) {
     console.error('upsertMerchantCommodity:', err);
+    if (err instanceof mongoose.Error.ValidationError) {
+      res.status(400).json({ success: false, message: err.message });
+      return;
+    }
     res.status(500).json({ success: false, message: 'Failed to save commodity' });
   }
 };
@@ -906,7 +1012,11 @@ export const deleteMerchantCommodity = async (req: AuthRequest, res: Response) =
       res.status(404).json({ success: false, message: 'Register merchant first' });
       return;
     }
-    const id = req.params.id;
+    const id = String(req.params.id);
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(404).json({ success: false, message: 'Commodity not found' });
+      return;
+    }
 
     const doc = await MerchantCommodity.findOneAndUpdate(
       { merchantId: merchant.merchantId },
@@ -989,6 +1099,10 @@ export const upsertNews = async (req: AuthRequest, res: Response) => {
     res.status(200).json({ success: true, data: savedItem });
   } catch (err) {
     console.error('upsertNews:', err);
+    if (err instanceof mongoose.Error.ValidationError) {
+      res.status(400).json({ success: false, message: err.message });
+      return;
+    }
     res.status(500).json({ success: false, message: 'Failed to save news' });
   }
 };
@@ -1000,9 +1114,14 @@ export const deleteNews = async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, message: 'Register merchant first' });
       return;
     }
+    const newsId = String(req.params.id);
+    if (!mongoose.isValidObjectId(newsId)) {
+      res.status(404).json({ success: false, message: 'News item not found' });
+      return;
+    }
     const result = await MerchantNews.findOneAndUpdate(
       { merchantId: merchant.merchantId },
-      { $pull: { news: { _id: new mongoose.Types.ObjectId(req.params.id as string) } } },
+      { $pull: { news: { _id: new mongoose.Types.ObjectId(newsId) } } },
       { new: true }
     );
     if (!result) {
