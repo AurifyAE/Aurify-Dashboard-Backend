@@ -22,6 +22,8 @@ import {
   listAllLiveScreens,
   checkScreenSlug,
   checkMerchantSlug,
+  listLayoutVersions,
+  restoreLayoutVersion,
 } from '../controllers/marketplace.controller';
 import { protect, requireRole } from '../middlewares/auth.middleware';
 
@@ -51,6 +53,8 @@ router.get('/layouts', listLayouts);
 router.put('/layouts', saveLayout);
 router.delete('/layouts/:layoutId', deleteLayout);
 router.post('/layouts/:layoutId/publish', publishLayout);
+router.get('/layouts/:layoutId/versions', listLayoutVersions);
+router.post('/layouts/:layoutId/versions/:version/restore', restoreLayoutVersion);
 
 router.get('/merchant-commodities', listMerchantCommodities);
 router.post('/merchant-commodities', upsertMerchantCommodity);
