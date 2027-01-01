@@ -645,6 +645,14 @@ export const saveLayout = async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    // A published screen stays published when edited: the live TV keeps showing the
+    // last published snapshot, and the edits are flagged until the next Go Live.
+    const existing = await ScreenLayout.findOne(
+      { layoutId, merchantId: merchant.merchantId },
+      { status: 1 }
+    ).lean();
+    const wasPublished = existing?.status === 'published';
+
     const layout = await ScreenLayout.findOneAndUpdate(
       { layoutId, merchantId: merchant.merchantId },
       {
@@ -658,7 +666,8 @@ export const saveLayout = async (req: AuthRequest, res: Response) => {
           footer: req.body.footer || {},
           widgets: req.body.widgets || [],
           styles: req.body.styles || {},
-          status: 'draft',
+          status: wasPublished ? 'published' : 'draft',
+          hasUnpublishedChanges: wasPublished,
         },
         $setOnInsert: { layoutId, merchantId: merchant.merchantId },
       },
@@ -762,7 +771,22 @@ export const publishLayout = async (req: AuthRequest, res: Response) => {
       version,
       snapshot: JSON.parse(JSON.stringify(layout)) as Record<string, unknown>,
     });
-    await ScreenLayout.updateOne({ layoutId: layout.layoutId }, { $set: { status: 'published' } });
+    await ScreenLayout.updateOne(
+      { layoutId: layout.layoutId, merchantId: merchant.merchantId },
+      { $set: { status: 'published', hasUnpublishedChanges: false } }
+    );
+
+    // If the screen's URL slug changed since its last publish, take the old URL off air
+    // so the same layout is not served from two addresses.
+    await ScreenRecord.updateMany(
+      {
+        merchantId: merchant.merchantId,
+        layoutId: layout.layoutId,
+        screenSlug: { $ne: layout.screenSlug },
+      },
+      { $set: { live: false } }
+    );
+
     const liveUrl = `${SCREEN_BASE_URL}/${merchant.slug}/${layout.screenSlug}`;
     const screen = await ScreenRecord.findOneAndUpdate(
       { merchantId: merchant.merchantId, screenSlug: layout.screenSlug },
@@ -1015,14 +1039,25 @@ export const getLiveScreen = async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, message: 'Live screen not found' });
       return;
     }
-    const [layout, theme, profile, spotRateDoc, news, spotRateSettings] = await Promise.all([
-      ScreenLayout.findOne({ merchantId: merchant.merchantId, layoutId: screen.layoutId }).lean(),
-      MerchantTheme.findOne({ merchantId: merchant.merchantId, themeId: screen.themeId }).lean(),
-      MerchantProfile.findOne({ merchantId: merchant.merchantId }).lean(),
-      SpotRate.findOne({ createdBy: merchant.userId }).lean(),
-      MerchantNews.findOne({ merchantId: merchant.merchantId }).lean(),
-      SpotRateSettings.findOne({ userId: merchant.userId }).lean(),
-    ]);
+    const [publishedVersion, draftLayout, theme, profile, spotRateDoc, news, spotRateSettings] =
+      await Promise.all([
+        // The TV shows the last published snapshot, never unpublished draft edits.
+        PublishedLayoutVersion.findOne({
+          merchantId: merchant.merchantId,
+          layoutId: screen.layoutId,
+        })
+          .sort({ version: -1 })
+          .lean(),
+        ScreenLayout.findOne({ merchantId: merchant.merchantId, layoutId: screen.layoutId }).lean(),
+        MerchantTheme.findOne({ merchantId: merchant.merchantId, themeId: screen.themeId }).lean(),
+        MerchantProfile.findOne({ merchantId: merchant.merchantId }).lean(),
+        SpotRate.findOne({ createdBy: merchant.userId }).lean(),
+        MerchantNews.findOne({ merchantId: merchant.merchantId }).lean(),
+        SpotRateSettings.findOne({ userId: merchant.userId }).lean(),
+      ]);
+
+    // Fall back to the working layout only for legacy screens published before snapshots existed.
+    const layout = publishedVersion?.snapshot || draftLayout;
 
     const commodities = spotRateDoc?.commodities || [];
     const newsItems = (news as any)?.news

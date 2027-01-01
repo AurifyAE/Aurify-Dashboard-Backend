@@ -15,6 +15,8 @@ export interface IScreenLayout extends Document {
   widgets: string[];
   styles: Record<string, unknown>;
   status: LayoutStatus;
+  /** True when a published layout has saved edits that are not yet live. */
+  hasUnpublishedChanges: boolean;
 }
 
 const ScreenLayoutSchema = new Schema<IScreenLayout>(
@@ -31,6 +33,7 @@ const ScreenLayoutSchema = new Schema<IScreenLayout>(
     widgets: [{ type: String, trim: true }],
     styles: { type: Schema.Types.Mixed, default: {} },
     status: { type: String, enum: ['draft', 'published', 'archived'], default: 'draft' },
+    hasUnpublishedChanges: { type: Boolean, default: false },
   },
   { timestamps: true }
 );
